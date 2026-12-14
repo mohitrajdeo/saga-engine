@@ -1,0 +1,29 @@
+# Secrets & Credentials
+CREDENTIALS.md
+.env
+*.env
+
+# Python & Test Caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Generated Novel Data, Books & Databases
+chapters/
+chapter_generated/
+drafts/
+lorebook/
+summaries/
+_colab_out/
+zip-edits/
+*.epub
+*.sqlite
+*.sqlite3
+*.db
+*.jsonl
+*.jsonl.*
+*.tgz
+*.zip
+*.log

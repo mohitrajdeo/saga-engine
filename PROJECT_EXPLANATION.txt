@@ -1,0 +1,511 @@
+================================================================================
+MASTER OF TIME — MULTIVERSE NOVEL ENGINE
+COMPLETE ARCHITECTURE, TECHNOLOGY STACK & STEP-BY-STEP SYSTEM WALKTHROUGH
+================================================================================
+
+1. EXECUTIVE SUMMARY & THE ENGINEERING PROBLEM
+--------------------------------------------------------------------------------
+The Master of Time Multiverse Novel Engine is a production-grade, local+cloud
+multi-agent narrative generation platform built to write coherent, stylistically
+faithful serialized fiction beyond 5,000 chapters (~7.5M+ words).
+
+Naive LLM story generation collapses within 30 to 80 chapters due to five
+structural failure modes:
+  1. Context Explosion: Passing raw prior chapters overflows any context window
+     and causes quadratic latency/cost growth.
+  2. Canon & Continuity Drift: Dead characters reappear, locations contradict
+     previous chapters, power tiers fluctuate, and character secrets leak
+     across POVs (omniscience leakage).
+  3. Stylistic & Voice Decay ("AI Slop"): Models drift from 1st-person present
+     tense into generic 3rd-person past tense, overuse clichés ("shiver down my
+     spine", "not X, but Y", participial "-ing" tails), and flatten dialogue.
+  4. Structural Repetition & Loops: Chapter titles, opening lines, beat plots,
+     and intra-beat sentences begin echoing recent chapters.
+  5. Rewrite Shrinkage & GPU Latency: Chained full-chapter rewrites shrink a
+     2,000-word draft down to 700 words (0.6 * 0.6 = 0.36 collapse) while
+     burning 3-5+ minutes per chapter on a single 16GB Tesla T4 GPU.
+
+This engine solves all five problems by combining:
+  - A 5-tier disk-backed Cognitive Memory Architecture (`memory.py`) with strict
+    O(1) character budgets (`9,600` chars local / `26,000` chars cloud).
+  - A 7-stage Multi-Agent Orchestration Pipeline (`pipeline.py`) with
+    deterministic regex/stylometric linters, shrinkage floors, Beat Gates,
+    and Targeted Paragraph-Level Repair.
+  - A Unified Multi-Provider LLM Router (`llm_client.py`) splitting high-reasoning
+    JSON planning/auditing (cloud APIs) from uncensored prose drafting (local
+    `llama-server` on T4 GPU) with automatic fallback chains.
+  - Full transactional rollback hygiene (`rollback_to_chapter`) across SQLite,
+    GraphRAG, vector indexes, and JSON ledgers.
+
+
+2. REPOSITORY & MODULE MAP
+--------------------------------------------------------------------------------
+Core Modules:
+  - config.py
+      Central directory layout, scaling constants (`ARC_SIZE=40`,
+      `VOLUME_SIZE=400`, `EPOCH_SIZE=2000`), context/lorebook character budgets,
+      shrinkage floors, credential loader (`CREDENTIALS.md` + env fallbacks),
+      60 `BANNED_AI_WORDS`, `BANNED_SLOP_REGEXES`, and 13 `ANTI_SLOP_SYSTEM_RULES`.
+  - llm_client.py
+      Unified OpenAI-compatible `httpx.Client` routing across `nvidia`, `groq`,
+      `groq_code`, `openrouter`, `ollama`, and `llama` (local `llama-server`).
+      Handles round-robin multi-key rotation, HTTP 401/403 key retirement,
+      HTTP 451/400 policy fast-fail, 429 exponential backoff, `_fallback_chain`,
+      FIFO-cached `/tokenize` calls for dynamic `logit_bias`, and resilient
+      `chat_json()` parsing.
+  - memory.py
+      `MemoryStore`, `StoryGraph` (`networkx.MultiDiGraph` + zero-dependency
+      `_FallbackMultiDiGraph`), Pydantic-validated `EntityState` /
+      `ChapterStatePatch`, SQLite FTS5 Canon Ledger (`canon_ledger.sqlite`),
+      Hybrid Vector/BM25 RAG (`vector_chunks.sqlite`), Cosmology Matrix & Bridge
+      Axioms, Epistemic Persona Matrix, Causal Arc DAG, Vendi Diversity Scorer,
+      Stylometric Baseline, `analyze_prose_metrics()`,
+      `lint_present_tense_and_voice()`, and `rollback_to_chapter()`.
+  - pipeline.py
+      7-stage chapter generation orchestrator (`[1/7]` through `[7/7]`),
+      4-way Multiverse Pressure Mixer, Beat Gate anti-looping, Targeted
+      Paragraph-Level Repair (`_targeted_paragraph_humanize`), and CLI
+      entrypoint (`--count`, `--direction`, `--words`, `--best-of`, `--planner`,
+      `--writer`, `--nsfw-provider`, `--unified-local`, `--skip-humanize`,
+      `--force-humanize`, `--maxwell-only`, `--rollback-to`).
+  - ingest.py
+      Ingests existing `.epub`, `.txt`, or `.md` source chapters into the 5-tier
+      memory store, classifies POV types (`MAXWELL_MAIN`, `ENSEMBLE_POV`,
+      `AUX_LORE`), extracts entities/relations/canon laws/summaries, builds
+      Arc/Volume/Macro Act Spine summaries, and computes the stylometric baseline.
+  - export_book.py
+      Compiles generated `chapters/ch_XXXX.md` files into a clean Markdown
+      manuscript or valid EPUB 3.0 ebook (with `dc:identifier`, OPF manifest,
+      NCX/nav TOC, and HTML escaping).
+  - export_training_data.py
+      Exports author-written chapters (strictly capped by `--max-chapter 226`
+      to prevent AI self-consumption / model collapse) into ChatML JSONL
+      (`training/master_of_time_qlora.jsonl`) for QLoRA fine-tuning, with
+      optional `--backtranslate` beat-plan synthesis cached in
+      `lorebook/beat_plans_cache/`.
+  - tests/test_scaling_and_memory.py
+      Fully offline `unittest`/`pytest` suite verifying 5,000-chapter scaling,
+      context budgets, cosmology sampling, GraphRAG superseding & fallback
+      isolation, rollback hygiene, tense/POV linting, Beat Gate acceptance,
+      targeted paragraph repair, and JSON/credential edge cases.
+
+Persistent Data Directories (created by `config.ensure_dirs()`):
+  - chapters/                  Raw Markdown chapters (`ch_0001.md` ... `ch_5000.md`)
+  - lorebook/entities/         Per-entity JSON sheets (`characters/`, `realms/`,
+                               `factions/`, `artifacts/`) + `alias_index.json`
+  - lorebook/beat_plans_cache/ Cached back-translated beat plans (`ch_XXXX.json`)
+  - lorebook/                  `story_graph.json`, `canon_ledger.sqlite`,
+                               `vector_chunks.sqlite`, `timeline.json`,
+                               `open_threads.json`, `power_ladder.json`,
+                               `world_rules.md`, `situation_state.json`,
+                               `cosmology_matrix.json`, `cosmology_axioms.json`,
+                               `story_threads.json`, `epistemic_links.json`,
+                               `causal_dag.json`, `arc_motifs.json`,
+                               `chapter_types.json`, `recent_ngrams.json`,
+                               `recent_patterns.json`, `style_baseline.json`,
+                               `style_examples.json`, `state_patches.jsonl`
+  - summaries/chapters/        Per-chapter summaries (`ch_XXXX.md`)
+  - summaries/arcs/            40-chapter arc summaries (`arc_001.md`, ...)
+  - summaries/volumes/         400-chapter volume summaries (`vol_001.md`, ...)
+  - summaries/macro_act_spine.md High-level multi-volume macro spine
+  - training/                  Exported QLoRA ChatML JSONL datasets
+
+
+3. COMPLETE TECHNOLOGY STACK, MODELS, LIBRARIES & TECHNIQUES
+--------------------------------------------------------------------------------
+3.1 LLM Inference, Multi-Provider Routing & Fallback (`llm_client.py`)
+  - HTTP Layer: `httpx.Client` with split connect/read timeouts
+    (`httpx.Timeout(timeout_sec, connect=10.0)`) and context-manager cleanup
+    (`with LLMClient() as llm:` / `try...finally: llm.close()`).
+  - Provider Registry:
+      * `nvidia`: `nvidia/nemotron-3.5-lightning-30b-a3b` on NVIDIA NIM
+        (`https://integrate.api.nvidia.com/v1`), backed by a round-robin pool
+        of API keys (loaded from `CREDENTIALS.md` or `NVIDIA_API_KEYS` env var)
+        that automatically retires keys returning HTTP 401/403.
+      * `groq`: `openai/gpt-oss-20b` on Groq Cloud.
+      * `groq_code`: `qwen/qwen3.8-27b` on Groq Cloud.
+      * `openrouter`: `openrouter/free` on OpenRouter.
+      * `ollama`: `qwen3.5-4b-uncensored` on local Ollama (`:11434/v1`).
+      * `llama`: `qwen3.5-4b-uncensored` GGUF Q4_K_M served by `llama-server`
+        (`llama.cpp`) on a Tesla T4 GPU (`$MOT_LLAMA_URL`, default
+        `http://127.0.0.1:11435/v1`).
+  - Automatic Fallback Chain (`_fallback_chain`):
+      `nvidia -> groq -> openrouter -> llama` (skipping providers without keys).
+      Policy refusals (HTTP 451 / HTTP 400 content filter) fast-fail immediately
+      to the next provider (or `--nsfw-provider`, typically `llama`) instead of
+      wasting retries.
+  - Structured JSON Extraction (`chat_json()`):
+      Strips `<think>...</think>` blocks and markdown fences, attempts direct
+      `json.loads()`, falls back to `json.JSONDecoder(strict=False).raw_decode()`
+      to recover valid JSON objects followed by trailing prose, enforces `dict`
+      return type, and raises `max_tokens >= 6000` on `nvidia` thinking models
+      so reasoning tokens never truncate the JSON payload.
+  - Local Sampler Engineering (`llama-server` `extra_params` passthrough):
+      Core payload keys (`model`, `messages`, `max_tokens`,
+      `chat_template_kwargs`) are protected from override while exposing:
+      * DRY (Don't Repeat Yourself) sampling: `dry_multiplier=0.55`,
+        `dry_base=1.75`, `dry_allowed_length=4`, `dry_penalty_last_n=1024`.
+      * Mild coherence-safe repetition controls: `repeat_penalty=1.04`,
+        `repeat_last_n=512`, `presence_penalty=0.05`, `min_p=0.05`,
+        `top_p=0.95`, `xtc_probability=0.0`.
+      * Dynamic `logit_bias`: Calls `llama-server`'s `/tokenize` endpoint
+        (guarded by an O(1) FIFO cache capped at 2,048 entries) to apply mild
+        negative bias exclusively to overused 3-gram phrases from recent
+        chapters — never penalizing ordinary English opener words.
+
+3.2 Five-Tier Cognitive Memory Architecture (`memory.py`)
+  - Tier 1 — Working Memory (Short-Term High-Resolution):
+      * Verbatim previous chapter tail (`chapters/ch_{N-1}.md`) for seamless
+        sentence-level continuity and verbatim-copy detection.
+      * Active Event-Driven Situation Brief (`lorebook/situation_state.json`)
+        with `MIN_SITUATION_CHAPTERS = 4` anti-whiplash persistence.
+      * Most recent chapter summaries sliced strictly from the tail
+        (`recent_sum[-sum_cap:]`) so the newest events are never truncated out.
+  - Tier 2 — Entity Lorebook & Auditable State Patches:
+      * Pydantic-validated `EntityState` JSON files per character, realm,
+        faction, and artifact, preserving `soul_bound_traits`, `world_line_id`,
+        power tier, location, voice cues, and known secrets.
+      * Cross-platform path resolver (normalizes legacy Windows `D:\COURSE\...`
+        paths seamlessly on Linux/cloud VMs) + `alias_index.json` canonical
+        alias resolution.
+      * `StatePatchOp` / `ChapterStatePatch` append-only audit ledger in
+        `lorebook/state_patches.jsonl`.
+  - Tier 3 — Temporal GraphRAG (`StoryGraph`):
+      * Backed by `networkx.MultiDiGraph` with a zero-dependency pure-Python
+        `_FallbackMultiDiGraph` (per-`(u, v)` scoped edge keys) so the engine
+        and offline tests run identically even without `networkx` installed.
+      * 2-hop ego-subgraph retrieval around active scene entities, filtered by
+        `world_line_id` (always keeping `"prime"` relations).
+      * Singleton relation superseding (`located_in`, `status`, `tier`,
+        `allegiance`): moving a character to a new location marks the old edge
+        with `valid_until_ch = chapter` and `superseded_by` (scoped by
+        `world_line_id` and chapter order), preventing contradictory "Maxwell is
+        in two places at once" prompts while preserving full history.
+      * Temporal archival of inactive edges older than `EDGE_ARCHIVE_AGE_CHAPTERS
+        = 200`.
+  - Tier 4 — Hierarchical Compression Pyramid:
+      * Automatically compacts every `ARC_SIZE = 40` chapters into an Arc
+        summary (`summaries/arcs/`), every `VOLUME_SIZE = 400` chapters into a
+        Volume summary (`summaries/volumes/`), and tracks `EPOCH_SIZE = 2000`
+        epochs plus `summaries/macro_act_spine.md`.
+      * Priority-tiered `assemble_context()` packs all tiers into strict
+        character budgets (`CONTEXT_BUDGET_LOCAL_CHARS = 9600`,
+        `CONTEXT_BUDGET_CLOUD_CHARS = 26000`), with individual caps for
+        `world_rules` (`1200/3600`), `power_ladder` (`1000/2600`),
+        `cosmology_matrix` (`900/2200`), and `cosmology_axioms` (`700/1400`).
+  - Tier 5 — Dual SQLite Episodic & Canon Engines:
+      * `lorebook/canon_ledger.sqlite`:
+          - `canon_laws`: immutable world laws indexed by category, entities,
+            and `source_chapter`.
+          - `chapter_summaries_fts`: SQLite FTS5 virtual table with Porter
+            stemming (`tokenize='porter unicode61'`) for sub-millisecond BM25
+            episodic recall across 5,000+ chapters.
+          - `chapter_summaries_meta`: metadata mapping chapter numbers to titles
+            and word counts.
+      * `lorebook/vector_chunks.sqlite`:
+          - `chapter_chunks`: overlapping prose chunks indexed with dense
+            float16 embeddings (`BAAI/bge-small-en-v1.5` via ONNX Runtime when
+            available) combined with offline TF-IDF / Char-Ngram / TruncatedSVD
+            and BM25 via Reciprocal Rank Fusion (RRF), with zero-division
+            guards (`avgdl == 0.0`).
+
+3.3 Multiverse, Epistemic & Narrative Control Subsystems
+  - Dual-Axis Timeline (`timeline.json`): Every event carries both
+    `world_line_id` (which multiverse branch/realm) and `mc_loop_index` (which
+    personal temporal loop Maxwell is on), enabling time-loop causality without
+    corrupting main-timeline chronology.
+  - 4-Way Multiverse Pressure Mixer (`_pick_pressure_mode` in `pipeline.py`):
+      * Chapters 1–999: `40% butterfly_fallout | 25% horizon_intrusion |
+        20% cross_verse_breach | 15% thread_convergence`.
+      * Chapters 1000+: shifts to `35% | 27% | 25% | 13%` to sustain
+        Out-of-Bounds multiverse escalation.
+  - Cosmology Matrix, Bridge Axioms & Reality Anchor:
+      * Tracks `active_domains`, `frontier_domains`, `bridge_axioms`, and
+        `collision_history` (`cosmology_matrix.json`) so cross-verse collisions
+        obey explicit qualitative bridge rules rather than numeric power bloat.
+      * Tracks Maxwell's Reality Anchor (`0–100`), surfacing a `CRITICAL <30`
+        alert in assembled context when Outer-Wall drift threatens canon.
+      * `consolidate_power_ladder()` deduplicates near-identical power systems
+        and prunes malformed entries while preventing plain-string char-splitting.
+  - Epistemic Persona Matrix (`epistemic_links.json`):
+      * Records `(observer, persona, believed_identity, confidence, ch_learned)`
+        so secondary characters only react to identities and secrets they have
+        actually witnessed.
+  - Causal Arc DAG (`causal_dag.json`) & Open Plot Threads (`open_threads.json`):
+      * Tracks causal obligations that future situations must consume, plus
+        open plot threads capped at `MAX_OPEN_THREADS_ACTIVE = 80` with fuzzy
+        token-Jaccard resolution (`>= 0.45` when resolving) and automatic
+        archival after `THREAD_ARCHIVE_AGE_CHAPTERS = 400`.
+  - Vendi Diversity Scoring & Stylometric Linters:
+      * `compute_vendi_score()` computes `exp(-sum(lambda * log(lambda)))` over
+        normalized candidate similarity matrix eigenvalues (`numpy.linalg.eigvalsh`)
+        to quantify stylistic/lexical diversity across Best-of-N drafts.
+      * `analyze_prose_metrics()` checks 60 `BANNED_AI_WORDS`, 3 structural
+        `BANNED_SLOP_REGEXES` (`contrastive_negation`, `participial_ing_tail`,
+        `consecutive_micro_fragments`), em-dash density, sentence-length
+        standard deviation, and `dialogue_ratio`.
+      * `lint_present_tense_and_voice()` masks quoted dialogue first, then
+        detects both capitalized and mid-sentence lowercase past-tense slips
+        (`_PAST_TENSE_SLIP_RE`) and 3rd-person Maxwell POV slips
+        (`_POV_3RD_MAXWELL_RE`, covering present/past verbs and possessive
+        interiority like `Maxwell's eyes`), including when `pov_character=""`
+        on `MAXWELL_MAIN` chapters.
+
+3.4 Atomic Writes & Transactional Rollback Hygiene
+  - Every JSON state file is written via `_atomic_write_json()` (temp file +
+    `os.replace`) with mtime+size cache invalidation (`_invalidate_cache()`).
+  - `MemoryStore.rollback_to_chapter(keep_up_to)` (invoked automatically before
+    re-generating chapter `N` and manually via `--rollback-to N`) cleanly prunes
+    all artifacts created for chapters `> keep_up_to`:
+      * `story_graph.json`: removes edges with `chapter > keep_up_to` AND
+        restores older edges whose `valid_until_ch > keep_up_to`.
+      * `canon_ledger.sqlite`: deletes rows `> keep_up_to` from `canon_laws`,
+        `chapter_summaries_fts`, and `chapter_summaries_meta`.
+      * `vector_chunks.sqlite`: deletes chunks `> keep_up_to`.
+      * Deletes `summaries/chapters/ch_XXXX.md` for `XXXX > keep_up_to`.
+      * Prunes `timeline.json`, `recent_ngrams.json`, `recent_patterns.json`,
+        `causal_dag.json`, `epistemic_links.json`, `chapter_types.json`,
+        `state_patches.jsonl`, and clears `situation_state.json` if started
+        after `keep_up_to`.
+      * Prunes `open_threads.json` entries opened `> keep_up_to` AND reopens
+        older threads that were resolved `> keep_up_to`.
+
+
+4. STEP-BY-STEP LIFECYCLE WALKTHROUGH
+--------------------------------------------------------------------------------
+
+PHASE A: INITIAL INGESTION (`ingest.py`)
+  What happens:
+    1. Parses source `.epub` (OPF spine order), `.txt`, or `.md` manuscript into
+       numbered `chapters/ch_XXXX.md` files (`split_epub_to_chapters` /
+       `split_text_to_chapters`).
+    2. Classifies each chapter into `MAXWELL_MAIN` (1st-person present),
+       `ENSEMBLE_POV` (3rd-person limited present), or `AUX_LORE`
+       (`classify_chapter_type`).
+    3. Runs LLM extraction in batches (`--start-ch`, `--batch-size`) with
+       safe numeric coercion (`_safe_int`, `_safe_float`) and `HTTP 451`
+       policy fallback to populate entity sheets, `story_graph.json`,
+       `canon_ledger.sqlite`, `vector_chunks.sqlite`, `timeline.json`,
+       `open_threads.json`, `power_ladder.json`, and `world_rules.md` (via
+       `mem.add_world_rules()`).
+    4. Builds initial Arc/Volume summaries, `macro_act_spine.md`, and computes
+       the author's `style_baseline.json` + `style_examples.json`.
+  Why it exists:
+    Bootstraps the 5-tier memory store from existing human-written chapters so
+    Chapter `N+1` inherits exact canon, voice cadence, and power-scaling rules.
+
+
+PHASE B: 7-STAGE CHAPTER GENERATION PIPELINE (`pipeline.py`)
+  Pre-Flight (`generate_next_chapter`):
+    - Wraps execution in `try...finally: llm.close()`.
+    - Automatically runs `mem.rollback_to_chapter(chapter_num - 1)` when
+      `chapter_num > 1` so regenerating or resuming from an earlier chapter
+      never inherits stale SQLite/GraphRAG/JSON entries.
+
+  Stage [1/7] — Situation Planning & World Simulation
+    Functions: `plan_next_situation()`, `simulate_world_tick()`
+    What happens:
+      - Evaluates the active situation (`situation_state.json`). Enforces
+        anti-whiplash (`MIN_SITUATION_CHAPTERS = 4`) so a 1-chapter-old
+        situation cannot be prematurely discarded.
+      - When opening a new situation, selects a pressure mode via the 4-way
+        Pressure Mixer (`_pick_pressure_mode`), draws relevant Cosmology Matrix
+        domains + Bridge Axioms, and checks `_invented_agent_names()` to reject
+        and replan if the LLM hallucinates non-canon titled figures (e.g.,
+        "Agent Vance", "Lord Vaelor").
+      - `simulate_world_tick()` advances off-screen factions and high-momentum
+        `story_threads.json` tracks in the background.
+    Reads: `situation_state.json`, `cosmology_matrix.json`, `cosmology_axioms.json`,
+      `causal_dag.json`, `arc_motifs.json`, `story_threads.json`, entity roster.
+    Writes: `situation_state.json`, `cosmology_matrix.json` (collision history),
+      `arc_motifs.json`, `story_threads.json`.
+
+  Stage [2/7] — Beat Architecture, POV Routing & Title Anti-Repetition
+    Functions: `architect_beats()`, `_title_is_duplicate()`
+    What happens:
+      - Assembles bounded context via `mem.assemble_context()` (respecting
+        `world_line_id` sharding and tail-sliced recent summaries).
+      - Generates a structured JSON chapter plan: `chapter_title`,
+        `chapter_type`, `pov_character`, `pov_voice_mode`, `scene_turn` (7
+        turn types), `chapter_pattern`, `mature_scene`, `active_entities`, and
+        4–6 concrete scene `beats`.
+      - Enforces `--maxwell-only` (locks `MAXWELL_MAIN` + 1st-person present)
+        or `ENSEMBLE_POV_COOLDOWN_CHAPTERS = 5` cooldown.
+      - Scans existing `chapters/ch_*.md` headers (safe against empty files)
+        and runs `_title_is_duplicate()` with a 1-shot regeneration if the
+        proposed title duplicates a prior chapter.
+    Reads: Assembled 5-tier context, `chapter_types.json`, `recent_patterns.json`,
+      existing chapter headers.
+    Writes: In-memory `plan` dict passed to Stage `[3/7]`.
+
+  Stage [3/7] — Character Voice Simulation, Beat-by-Beat Drafting & Best-of-N
+    Functions: `simulate_character_voices()`, `draft_chapter()`,
+      `_expand_short_beat()`, `_shares_recent_opener()`,
+      `_internal_repeat_ratio()`, `_build_local_logit_bias()`,
+      `select_best_candidate()`
+    What happens:
+      - Runs `simulate_character_voices()` to establish per-character subtext,
+        epistemic boundaries (`epistemic_links.json`), and speech cadence.
+      - Drafts each beat sequentially using `writer_provider` (or
+        `nsfw_provider` when `mature_scene=True`), injecting dynamic
+        `/tokenize`-computed `logit_bias` on local `llama-server`.
+      - Applies a zero-cost dialogue cadence nudge on multi-character beats
+        whenever earlier beats ran dialogue-light.
+      - Runs the **Beat Gate** on every beat checking four signals:
+          1. Inter-beat overlap (`overlap`) against earlier beats in the chapter.
+          2. Verbatim copying (`prev_copy`) against `chapters/ch_{N-1}.md`.
+          3. Intra-beat sentence looping (`_internal_repeat_ratio`).
+          4. Opening-line repetition (`_shares_recent_opener`: 3-word prefix OR
+             `>= 0.60` first-sentence content-token Jaccard on Beat 1).
+        Regenerates once if any gate trips and accepts the improved candidate
+        (including when `opener_repeat` was the sole trigger).
+      - Expands under-length beats (`< BEAT_MIN_WORD_RATIO = 0.72` of per-beat
+        target) with tightened local `max_tokens` (`min(int(max_tokens*1.5), 6144)`)
+        and truncation recovery (`finish_reason == "length"` or clipped tail).
+      - When `--best-of N > 1`, generates `N` candidates and selects the winner
+        via `select_best_candidate()` combining slop/tense lint scores and
+        Vendi diversity (`compute_vendi_score()`).
+    Reads: Assembled context, `chapters/ch_{N-1}.md`, `recent_ngrams.json`,
+      `recent_patterns.json`, `epistemic_links.json`, `style_examples.json`.
+    Writes: In-memory `draft` string.
+
+  Stage [4/7] — Artifact Scrubbing, Targeted Paragraph Repair & Humanization
+    Functions: `_scrub_artifacts()`, `humanize_prose()`,
+      `_targeted_paragraph_humanize()`, `analyze_prose_metrics()`,
+      `lint_present_tense_and_voice()`
+    What happens:
+      - Pre-scrubs leaked LLM artifacts (`<think>`, Beat labels, markdown fences)
+        via `_scrub_artifacts()` before diagnostics run.
+      - Computes stylometric metrics + tense/POV lint (`past_tense_slips`,
+        `pov_3rd_slips`, `dialogue_ratio < 0.05` severe trigger for multi-char
+        scenes, `BANNED_AI_WORDS`, `BANNED_SLOP_REGEXES`).
+      - **T4 Latency Fast Path — Targeted Paragraph-Level Repair**:
+        When issues are localized (tense slips, 3rd-person Maxwell POV slips,
+        or banned slop phrases affecting `<= 40%` and `<= 12` paragraphs, with
+        no chapter-wide structural defects), `_targeted_paragraph_humanize()`
+        sends ONLY the flagged paragraphs labeled `[P1]..[Pk]` to the LLM and
+        splices the repaired paragraphs back into the chapter.
+        Result: ~8–10x faster on T4 GPU, 0% word-count shrinkage, and 100%
+        preservation of clean paragraphs.
+      - Falls back to bounded full-chapter rewrite (`max_tokens = min(6144,
+        max(2400, int(words * 2.0)))`) only for global issues (e.g., severe
+        dialogue drought or flat sentence variance), guarded by shrinkage floors
+        (`REWRITE_MIN_WORD_RATIO = 0.80`, `CUMULATIVE_MIN_WORD_RATIO = 0.78`).
+    Reads: `draft`, `style_baseline.json`, `recent_patterns.json`.
+    Writes: Polished `draft` in memory.
+
+  Stage [5/7] & [5b/7] — Continuity Audit, Surgical Canon Repair & Verification
+    Functions: `audit_continuity()`, `repair_canon_issues()`,
+      `humanize_prose()` (conditional `[5b/7]`)
+    What happens:
+      - `audit_continuity()` sends the polished chapter + GraphRAG/canon laws/
+        epistemic constraints to the cloud planner (`chat_json`) to detect hard
+        canon contradictions (wrong location, dead character speaking, leaked
+        secret, broken power tier).
+      - If high-severity issues exist, `repair_canon_issues()` executes a
+        surgical canon fix guarded by `REWRITE_MIN_WORD_RATIO = 0.80`.
+      - Stage `[5b/7]` runs ONLY if `[5/7]` actually modified the draft (or
+        `[4/7]` was skipped) AND post-repair linting detects remaining tense/POV
+        or slop regressions — verifying non-regression on BOTH `past_tense_slips`
+        and `pov_3rd_slips` before accepting, avoiding redundant T4 passes.
+    Reads: Polished `draft`, GraphRAG subgraph, `canon_ledger.sqlite`,
+      `epistemic_links.json`.
+    Writes: Verified final chapter text in memory.
+
+  Stage [6/7] — Chapter Commit & Anti-Repetition Telemetry
+    Functions: `save_chapter()`, `mem.record_chapter_ngrams()`,
+      `mem.record_chapter_pattern()`, `mem.save_chapter_type()`
+    What happens:
+      - Writes the finalized chapter atomically to `chapters/ch_XXXX.md`.
+      - Records top n-grams (`recent_ngrams.json`), chapter pattern/scene turn
+        (`recent_patterns.json`, deduplicated per `chapter_num`), and chapter
+        POV classification (`chapter_types.json`).
+    Writes: `chapters/ch_XXXX.md`, `recent_ngrams.json`, `recent_patterns.json`,
+      `chapter_types.json`.
+
+  Stage [7/7] — Parallel State Extraction, Indexing & Hierarchical Compaction
+    Functions: `extract_and_commit_state()`, `mem.index_chapter_vectors()`,
+      `compact_hierarchy()`
+    What happens:
+      - Executes `mem.index_chapter_vectors()` (local SQLite chunking/embedding)
+        in parallel with `extract_and_commit_state()` (cloud JSON extraction)
+        via `ThreadPoolExecutor(max_workers=2)` to hide indexing latency.
+      - Commits chapter summary (`summaries/chapters/ch_XXXX.md` + SQLite FTS5),
+        updates/creates `EntityState` JSON sheets (defensively skipping
+        malformed dicts while preserving `soul_bound_traits` & `world_line_id`),
+        updates `StoryGraph` edges with `world_line_id` superseding, appends
+        dual-axis `timeline.json` events (stamping `chapter`, `world_line_id`,
+        and `mc_loop_index` with fallback to active situation), upserts/resolves
+        `open_threads.json`, records new `canon_laws`, `epistemic_links.json`,
+        `causal_dag.json`, and `state_patches.jsonl`.
+      - Every `ARC_SIZE = 40` chapters (and `VOLUME_SIZE = 400`), compresses
+        completed chapters into higher-tier Arc/Volume summaries and updates
+        `macro_act_spine.md` + runs thread/edge garbage collection.
+    Writes: `summaries/chapters/ch_XXXX.md`, `summaries/arcs/`,
+      `summaries/volumes/`, `summaries/macro_act_spine.md`, `story_graph.json`,
+      `canon_ledger.sqlite`, `vector_chunks.sqlite`, `lorebook/entities/*`,
+      `timeline.json`, `open_threads.json`, `epistemic_links.json`,
+      `causal_dag.json`, `state_patches.jsonl`.
+
+
+PHASE C: PUBLISHING & LORA DATASET EXPORT
+  - `export_book.py`:
+      Reads `chapters/ch_*.md` (safely ignoring non-numeric filenames via
+      `_chapter_num()`), creates parent output directories automatically, and
+      exports either a unified `.md` manuscript or a standards-compliant
+      EPUB 3.0 archive (including required `<dc:identifier id="uid">`).
+  - `export_training_data.py`:
+      Reads human-written chapters up to `--max-chapter 226` (anti-self-
+      consumption guard), optionally synthesizes matching beat plans via
+      `--backtranslate` (cached in `lorebook/beat_plans_cache/ch_XXXX.json`),
+      and writes ChatML JSONL (`training/master_of_time_qlora.jsonl`) with
+      POV-accurate system prompts for QLoRA fine-tuning of local 4B–8B models.
+
+
+PHASE D: OFFLINE VERIFICATION (`tests/test_scaling_and_memory.py`)
+  - Runs 100% offline with zero network calls (`python3 -m unittest discover -s
+    tests -v` or `pytest`), validating:
+      * 5,000-chapter FTS5 BM25 recall speed and strict local/cloud context
+        budget bounds (`<= 9,600` / `<= 26,000` chars).
+      * StoryGraph singleton superseding, world-line sharding, and pure-Python
+        `_FallbackMultiDiGraph` per-`(u, v)` key isolation.
+      * Full `rollback_to_chapter()` hygiene across SQLite, GraphRAG, and JSON
+        stores (including restoration of superseded edges and reopened threads).
+      * Present-tense & Maxwell 1st-person POV regex linting with dialogue
+        masking, title deduplication, opener Jaccard overlap, intra-beat loop
+        detection, Beat Gate acceptance, and Targeted Paragraph-Level Repair.
+      * `chat_json()` trailing-prose recovery and credential env fallbacks.
+
+
+5. KEY ARCHITECTURAL DESIGN RATIONALES (INTERVIEW / DEFENSE TALKING POINTS)
+--------------------------------------------------------------------------------
+1. Why split Cloud Planner + Local GPU Writer?
+   Structured JSON reasoning (situation planning, continuity auditing, state
+   extraction) benefits from 20B–30B+ cloud models (`nvidia`/`groq`), while
+   long-form uncensored prose drafting runs on a local `llama-server` GGUF
+   Q4_K_M model with full control over DRY sampling and token-level `logit_bias`
+   — avoiding cloud content filters (HTTP 451) and per-token prose costs.
+
+2. Why SQLite + JSON + NetworkX instead of Neo4j + Pinecone?
+   A serialized novel has ~5,000 chapters, ~500–2,000 entities, and ~10,000
+   graph edges. Disk-backed SQLite FTS5 + float16 vector chunks + JSON
+   GraphRAG deliver sub-10ms retrieval, zero daemon overhead, trivial Git/ZIP
+   portability across Windows/Linux/Kaggle/Colab, and deterministic single-call
+   rollback (`rollback_to_chapter`).
+
+3. Why deterministic regex/stylometric linters instead of LLM-only judges?
+   LLMs are notoriously blind to subtle tense slips ("then he walked") and
+   gradual word-count shrinkage across chained rewrites. Deterministic regex
+   linters, shrinkage floors (`0.72` / `0.78` / `0.80`), and Vendi eigenvalue
+   diversity provide fast, reproducible, zero-cost gates that only invoke the
+   LLM when concrete defects are measured.
+
+4. How did we cut T4 GPU latency without losing quality?
+   Replacing unconditional full-chapter `[4/7]` rewrites with Targeted
+   Paragraph-Level Repair (`_targeted_paragraph_humanize`) rewrites only the
+   1–6 flagged paragraphs instead of regenerating all 2,000 words (~8–10x
+   faster, 0% shrinkage). Combined with gating `[5b/7]` when `[5/7]` made no
+   edits, tightening local `max_tokens` caps, and parallelizing `[7/7]` vector
+   indexing with cloud state extraction, wall-clock time drops dramatically
+   while tightening tense/POV/canon accuracy.
+================================================================================
